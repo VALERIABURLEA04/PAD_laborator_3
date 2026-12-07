@@ -1,0 +1,96 @@
+{
+  "family": "bookcatalog-sync",
+  "networkMode": "awsvpc",
+  "requiresCompatibilities": [
+    "FARGATE"
+  ],
+  "cpu": "256",
+  "memory": "1024",
+  "executionRoleArn": "EXECUTION_ROLE_ARN",
+  "containerDefinitions": [
+    {
+      "name": "sync",
+      "image": "ACCOUNT_ID.dkr.ecr.REGION.amazonaws.com/bookcatalog-api:IMAGE_TAG",
+      "essential": true,
+      "healthCheck": {
+        "command": [
+          "CMD-SHELL",
+          "curl -fsS --max-time 12 http://localhost:8080/health >/dev/null || exit 1"
+        ],
+        "interval": 20,
+        "timeout": 15,
+        "retries": 3,
+        "startPeriod": 60
+      },
+      "portMappings": [],
+      "environment": [
+        {
+          "name": "ASPNETCORE_HTTP_PORTS",
+          "value": "8080"
+        },
+        {
+          "name": "ASPNETCORE_ENVIRONMENT",
+          "value": "Production"
+        },
+        {
+          "name": "Sync__WorkerEnabled",
+          "value": "true"
+        },
+        {
+          "name": "Sync__Enabled",
+          "value": "false"
+        },
+        {
+          "name": "Sync__ReadTimeoutSeconds",
+          "value": "10"
+        },
+        {
+          "name": "MongoDb__DatabaseName",
+          "value": "bookcatalog1"
+        },
+        {
+          "name": "Redis__ConnectionString",
+          "value": "redis.bookcatalog.internal:6379"
+        },
+        {
+          "name": "Sync__Targets__0__Database",
+          "value": "bookcatalog1"
+        },
+        {
+          "name": "Sync__Targets__1__Database",
+          "value": "bookcatalog2"
+        },
+        {
+          "name": "Sync__Targets__2__Database",
+          "value": "bookcatalog3"
+        }
+      ],
+      "secrets": [
+        {
+          "name": "MongoDb__ConnectionString",
+          "valueFrom": "ATLAS_URI_1_SECRET_ARN"
+        },
+        {
+          "name": "Sync__Targets__0__ConnectionString",
+          "valueFrom": "ATLAS_URI_1_SECRET_ARN"
+        },
+        {
+          "name": "Sync__Targets__1__ConnectionString",
+          "valueFrom": "ATLAS_URI_2_SECRET_ARN"
+        },
+        {
+          "name": "Sync__Targets__2__ConnectionString",
+          "valueFrom": "ATLAS_URI_3_SECRET_ARN"
+        }
+      ],
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "/ecs/bookcatalog",
+          "awslogs-region": "REGION",
+          "awslogs-stream-prefix": "bookcatalog-sync"
+        }
+      }
+    }
+  ]
+}

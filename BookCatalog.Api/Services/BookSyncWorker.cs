@@ -16,8 +16,10 @@ public sealed class BookSyncWorker(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        var discoveryUrl = configuration["Sync:DiscoveryUrl"]?.TrimEnd('/')
-            ?? throw new InvalidOperationException("Sync:DiscoveryUrl is required.");
+        var configuredTargets = configuration.GetSection("Sync:Targets").Get<List<SyncTarget>>() ?? [];
+        var discoveryUrl = configuration["Sync:DiscoveryUrl"]?.TrimEnd('/');
+        if (configuredTargets.Count == 0 && string.IsNullOrWhiteSpace(discoveryUrl))
+            throw new InvalidOperationException("Sync:Targets or Sync:DiscoveryUrl is required.");
         var serviceName = configuration["Sync:ServiceName"] ?? "bookcatalog-api";
         var http = httpClientFactory.CreateClient("sync-discovery");
 
@@ -25,7 +27,9 @@ public sealed class BookSyncWorker(
         {
             try
             {
-                var targets = await DiscoverDatabasesAsync(http, discoveryUrl, serviceName, stoppingToken);
+                var targets = configuredTargets.Count > 0
+                    ? ConfiguredDatabases(configuredTargets)
+                    : await DiscoverDatabasesAsync(http, discoveryUrl!, serviceName, stoppingToken);
                 if (targets.Count > 1)
                     await ReconcileAsync(targets, stoppingToken);
             }
@@ -40,6 +44,23 @@ public sealed class BookSyncWorker(
 
             await Task.Delay(TimeSpan.FromSeconds(1), stoppingToken);
         }
+    }
+
+    private List<IMongoCollection<Book>> ConfiguredDatabases(List<SyncTarget> targets)
+    {
+        var collections = new List<IMongoCollection<Book>>();
+        foreach (var target in targets)
+        {
+            if (string.IsNullOrWhiteSpace(target.ConnectionString) || string.IsNullOrWhiteSpace(target.Database))
+                throw new InvalidOperationException("Each Sync:Targets entry requires ConnectionString and Database.");
+            if (!_clients.TryGetValue(target.ConnectionString, out var client))
+            {
+                client = new MongoClient(target.ConnectionString);
+                _clients[target.ConnectionString] = client;
+            }
+            collections.Add(client.GetDatabase(target.Database).GetCollection<Book>("books"));
+        }
+        return collections;
     }
 
     // Every API registers its own database in Service Discovery, so a new API joins the
@@ -162,7 +183,7 @@ public sealed class BookSyncWorker(
         try
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(TimeSpan.FromSeconds(3));
+            timeout.CancelAfter(TimeSpan.FromSeconds(Math.Max(3, configuration.GetValue("Sync:ReadTimeoutSeconds", 3))));
             return (collection, await collection.Find(FilterDefinition<Book>.Empty).ToListAsync(timeout.Token));
         }
         catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
@@ -182,3 +203,8 @@ public sealed class BookSyncWorker(
 }
 
 internal sealed record DiscoveredInstance(string Id, string Status, Dictionary<string, string>? Metadata);
+public sealed class SyncTarget
+{
+    public string ConnectionString { get; set; } = string.Empty;
+    public string Database { get; set; } = string.Empty;
+}

@@ -14,10 +14,20 @@ function toast(message, isError = false) {
 }
 
 async function api(path, options = {}) {
+    const headers = { "Content-Type": "application/json", ...(options.headers || {}) };
+    if (options.method && !["GET", "HEAD"].includes(options.method.toUpperCase())) {
+        let token = sessionStorage.getItem("gatewayAdminToken");
+        if (!token) {
+            token = prompt("Gateway admin token:") || "";
+            if (token) sessionStorage.setItem("gatewayAdminToken", token);
+        }
+        if (token) headers["X-Admin-Token"] = token;
+    }
     const response = await fetch(path, {
-        headers: { "Content-Type": "application/json", ...(options.headers || {}) },
-        ...options
+        ...options,
+        headers
     });
+    if (response.status === 401) sessionStorage.removeItem("gatewayAdminToken");
     const text = await response.text();
     const data = text ? (() => { try { return JSON.parse(text); } catch { return text; } })() : null;
     if (!response.ok) throw new Error(data?.detail || data?.error || data?.title || `HTTP ${response.status}`);

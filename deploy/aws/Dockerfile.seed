@@ -1,0 +1,3 @@
+FROM mongo:8.0
+COPY scripts/seed.js /seed.js
+ENTRYPOINT ["sh", "-c", "exec mongosh \"$MONGO_URI\" --quiet /seed.js"]

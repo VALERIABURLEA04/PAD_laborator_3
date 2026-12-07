@@ -7,3 +7,4 @@ riderModule.iml
 backups/
 
 extra-apis/
+deploy/aws/rendered/

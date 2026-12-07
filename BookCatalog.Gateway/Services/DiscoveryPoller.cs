@@ -79,7 +79,7 @@ public sealed class HealthChecker(
         try
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-            timeout.CancelAfter(TimeSpan.FromSeconds(3));
+            timeout.CancelAfter(TimeSpan.FromSeconds(Math.Max(1, options.HealthCheckTimeoutSeconds)));
             using var response = await http.GetAsync($"{backend.Address}/health", timeout.Token);
             backend.Healthy = response.IsSuccessStatusCode;
             backend.LastHealthError = response.IsSuccessStatusCode ? null : $"HTTP {(int)response.StatusCode}";

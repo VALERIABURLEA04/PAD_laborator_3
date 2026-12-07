@@ -1,4 +1,6 @@
 using System.Net.Http.Json;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json.Serialization;
 using BookCatalog.Gateway.Services;
 using StackExchange.Redis;
@@ -33,7 +35,9 @@ builder.Services.AddSingleton<PriorityGate>();
 builder.Services.AddSingleton<ResponseCache>();
 builder.Services.AddSingleton<GatewayMetrics>();
 builder.Services.AddSingleton<ProxyHandler>();
-if (string.Equals(options.Orchestrator, "kubernetes", StringComparison.OrdinalIgnoreCase))
+if (string.Equals(options.Orchestrator, "none", StringComparison.OrdinalIgnoreCase))
+    builder.Services.AddSingleton<IContainerControl, UnavailableContainerControl>();
+else if (string.Equals(options.Orchestrator, "kubernetes", StringComparison.OrdinalIgnoreCase))
     builder.Services.AddSingleton<IContainerControl, KubernetesControl>();
 else
     builder.Services.AddSingleton<IContainerControl, DockerControl>();
@@ -49,6 +53,25 @@ var app = builder.Build();
 app.UseDefaultFiles(new DefaultFilesOptions { RequestPath = "/dashboard" });
 app.UseStaticFiles(new StaticFileOptions { RequestPath = "/dashboard" });
 app.UseRouting();
+app.Use(async (context, next) =>
+{
+    if (!string.IsNullOrEmpty(options.AdminToken) &&
+        context.Request.Path.StartsWithSegments("/gateway") &&
+        !HttpMethods.IsGet(context.Request.Method) && !HttpMethods.IsHead(context.Request.Method))
+    {
+        var supplied = context.Request.Headers["X-Admin-Token"].ToString();
+        var expectedBytes = Encoding.UTF8.GetBytes(options.AdminToken);
+        var suppliedBytes = Encoding.UTF8.GetBytes(supplied);
+        if (expectedBytes.Length != suppliedBytes.Length ||
+            !CryptographicOperations.FixedTimeEquals(expectedBytes, suppliedBytes))
+        {
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            await context.Response.WriteAsJsonAsync(new { error = "Invalid gateway admin token." });
+            return;
+        }
+    }
+    await next();
+});
 
 app.MapGet("/", () => Results.Redirect("/dashboard/"));
 // Answered here so probes and browsers never reach an API and silently reset its circuit breaker.
@@ -58,6 +81,10 @@ app.MapGet("/favicon.ico", () => Results.NoContent());
 var gateway = app.MapGroup("/gateway");
 
 gateway.MapGet("/health", () => Results.Ok(new { status = "healthy" }));
+gateway.MapGet("/ready", (BackendPool pool, DiscoveryState discovery) =>
+    discovery.Reachable && pool.All.Any(backend => backend.IsRoutable)
+        ? Results.Ok(new { status = "ready" })
+        : Results.StatusCode(StatusCodes.Status503ServiceUnavailable));
 
 gateway.MapGet("/stats", async (
     BackendPool pool,

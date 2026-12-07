@@ -1,0 +1,54 @@
+{
+  "family": "bookcatalog-redis",
+  "networkMode": "awsvpc",
+  "requiresCompatibilities": [
+    "FARGATE"
+  ],
+  "cpu": "256",
+  "memory": "512",
+  "executionRoleArn": "EXECUTION_ROLE_ARN",
+  "containerDefinitions": [
+    {
+      "name": "redis",
+      "image": "redis:8.2.11-alpine",
+      "essential": true,
+      "healthCheck": {
+        "command": [
+          "CMD-SHELL",
+          "redis-cli ping | grep -q PONG || exit 1"
+        ],
+        "interval": 20,
+        "timeout": 10,
+        "retries": 3,
+        "startPeriod": 15
+      },
+      "portMappings": [
+        {
+          "name": "redis",
+          "containerPort": 6379,
+          "protocol": "tcp"
+        }
+      ],
+      "environment": [],
+      "command": [
+        "redis-server",
+        "--save",
+        "",
+        "--appendonly",
+        "no",
+        "--maxmemory",
+        "32mb",
+        "--maxmemory-policy",
+        "allkeys-lru"
+      ],
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "/ecs/bookcatalog",
+          "awslogs-region": "REGION",
+          "awslogs-stream-prefix": "bookcatalog-redis"
+        }
+      }
+    }
+  ]
+}

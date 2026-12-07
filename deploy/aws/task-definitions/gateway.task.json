@@ -1,0 +1,86 @@
+{
+  "family": "bookcatalog-gateway",
+  "networkMode": "awsvpc",
+  "requiresCompatibilities": [
+    "FARGATE"
+  ],
+  "cpu": "256",
+  "memory": "512",
+  "executionRoleArn": "EXECUTION_ROLE_ARN",
+  "containerDefinitions": [
+    {
+      "name": "gateway",
+      "image": "ACCOUNT_ID.dkr.ecr.REGION.amazonaws.com/bookcatalog-gateway:IMAGE_TAG",
+      "essential": true,
+      "healthCheck": {
+        "command": [
+          "CMD-SHELL",
+          "curl -fsS --max-time 5 http://localhost:8080/gateway/health >/dev/null || exit 1"
+        ],
+        "interval": 20,
+        "timeout": 10,
+        "retries": 3,
+        "startPeriod": 30
+      },
+      "portMappings": [
+        {
+          "name": "http",
+          "containerPort": 8080,
+          "protocol": "tcp"
+        }
+      ],
+      "environment": [
+        {
+          "name": "ASPNETCORE_HTTP_PORTS",
+          "value": "8080"
+        },
+        {
+          "name": "ASPNETCORE_ENVIRONMENT",
+          "value": "Production"
+        },
+        {
+          "name": "Redis__ConnectionString",
+          "value": "redis.bookcatalog.internal:6379"
+        },
+        {
+          "name": "Gateway__DiscoveryUrl",
+          "value": "http://discovery.bookcatalog.internal:8080"
+        },
+        {
+          "name": "Gateway__ServiceName",
+          "value": "bookcatalog-api"
+        },
+        {
+          "name": "Gateway__SelfBaseUrl",
+          "value": "http://gateway.bookcatalog.internal:8080"
+        },
+        {
+          "name": "Gateway__HealthCheckTimeoutSeconds",
+          "value": "12"
+        },
+        {
+          "name": "Gateway__UpstreamTimeoutSeconds",
+          "value": "20"
+        },
+        {
+          "name": "Gateway__Orchestrator",
+          "value": "none"
+        }
+      ],
+      "secrets": [
+        {
+          "name": "Gateway__AdminToken",
+          "valueFrom": "GATEWAY_ADMIN_TOKEN_SECRET_ARN"
+        }
+      ],
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "/ecs/bookcatalog",
+          "awslogs-region": "REGION",
+          "awslogs-stream-prefix": "bookcatalog-gateway"
+        }
+      }
+    }
+  ]
+}

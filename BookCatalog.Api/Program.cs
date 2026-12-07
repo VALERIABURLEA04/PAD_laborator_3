@@ -56,7 +56,7 @@ if (!string.IsNullOrWhiteSpace(discoveryUrl) && !string.IsNullOrWhiteSpace(disco
         discoveryAddress.TrimEnd('/'),
         TimeSpan.FromSeconds(builder.Configuration.GetValue("Discovery:HeartbeatSeconds", 5)),
         databaseName,
-        connectionString);
+        builder.Configuration.GetValue("Discovery:PublishMongoConnection", true) ? connectionString : null);
     builder.Services.AddHttpClient("discovery", client => client.Timeout = TimeSpan.FromSeconds(3));
     builder.Services.AddHostedService(serviceProvider => new DiscoveryRegistration(
         serviceProvider.GetRequiredService<IHttpClientFactory>().CreateClient("discovery"),

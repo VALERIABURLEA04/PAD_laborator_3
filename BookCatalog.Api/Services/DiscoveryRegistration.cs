@@ -10,7 +10,7 @@ public sealed record DiscoveryOptions(
     string Address,
     TimeSpan HeartbeatInterval,
     string Database,
-    string MongoConnection);
+    string? MongoConnection);
 
 public sealed class DiscoveryRegistration(
     HttpClient http,
@@ -51,11 +51,13 @@ public sealed class DiscoveryRegistration(
             id = options.InstanceId,
             name = options.ServiceName,
             address = options.Address,
-            metadata = new Dictionary<string, string>
-            {
-                ["database"] = options.Database,
-                ["mongo"] = options.MongoConnection
-            }
+            metadata = options.MongoConnection is null
+                ? new Dictionary<string, string> { ["database"] = options.Database }
+                : new Dictionary<string, string>
+                {
+                    ["database"] = options.Database,
+                    ["mongo"] = options.MongoConnection
+                }
         }, cancellationToken);
         response.EnsureSuccessStatusCode();
         _registered = true;

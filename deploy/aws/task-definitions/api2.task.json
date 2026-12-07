@@ -1,0 +1,102 @@
+{
+  "family": "bookcatalog-api2",
+  "networkMode": "awsvpc",
+  "requiresCompatibilities": [
+    "FARGATE"
+  ],
+  "cpu": "256",
+  "memory": "512",
+  "executionRoleArn": "EXECUTION_ROLE_ARN",
+  "containerDefinitions": [
+    {
+      "name": "api",
+      "image": "ACCOUNT_ID.dkr.ecr.REGION.amazonaws.com/bookcatalog-api:IMAGE_TAG",
+      "essential": true,
+      "healthCheck": {
+        "command": [
+          "CMD-SHELL",
+          "curl -fsS --max-time 12 http://localhost:8080/health >/dev/null || exit 1"
+        ],
+        "interval": 20,
+        "timeout": 15,
+        "retries": 3,
+        "startPeriod": 60
+      },
+      "portMappings": [
+        {
+          "name": "http",
+          "containerPort": 8080,
+          "protocol": "tcp"
+        }
+      ],
+      "environment": [
+        {
+          "name": "ASPNETCORE_HTTP_PORTS",
+          "value": "8080"
+        },
+        {
+          "name": "ASPNETCORE_ENVIRONMENT",
+          "value": "Production"
+        },
+        {
+          "name": "Instance__Id",
+          "value": "api2"
+        },
+        {
+          "name": "Sync__Enabled",
+          "value": "true"
+        },
+        {
+          "name": "Sync__InstanceId",
+          "value": "api2"
+        },
+        {
+          "name": "MongoDb__DatabaseName",
+          "value": "bookcatalog2"
+        },
+        {
+          "name": "Discovery__Url",
+          "value": "http://discovery.bookcatalog.internal:8080"
+        },
+        {
+          "name": "Discovery__Address",
+          "value": "http://api2.bookcatalog.internal:8080"
+        },
+        {
+          "name": "Discovery__ServiceName",
+          "value": "bookcatalog-api"
+        },
+        {
+          "name": "Discovery__PublishMongoConnection",
+          "value": "false"
+        },
+        {
+          "name": "Redis__ConnectionString",
+          "value": "redis.bookcatalog.internal:6379"
+        },
+        {
+          "name": "Health__MongoTimeoutMilliseconds",
+          "value": "10000"
+        },
+        {
+          "name": "Health__RedisTimeoutMilliseconds",
+          "value": "5000"
+        }
+      ],
+      "secrets": [
+        {
+          "name": "MongoDb__ConnectionString",
+          "valueFrom": "ATLAS_URI_2_SECRET_ARN"
+        }
+      ],
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "/ecs/bookcatalog",
+          "awslogs-region": "REGION",
+          "awslogs-stream-prefix": "bookcatalog-api2"
+        }
+      }
+    }
+  ]
+}

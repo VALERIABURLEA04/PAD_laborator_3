@@ -1,0 +1,41 @@
+{
+  "family": "bookcatalog-seed",
+  "networkMode": "awsvpc",
+  "requiresCompatibilities": [
+    "FARGATE"
+  ],
+  "cpu": "256",
+  "memory": "512",
+  "executionRoleArn": "EXECUTION_ROLE_ARN",
+  "containerDefinitions": [
+    {
+      "name": "seed",
+      "image": "ACCOUNT_ID.dkr.ecr.REGION.amazonaws.com/bookcatalog-seed:IMAGE_TAG",
+      "essential": true,
+      "environment": [
+        {
+          "name": "SEED_COUNT",
+          "value": "300"
+        },
+        {
+          "name": "SEED_DATABASE",
+          "value": "bookcatalog1"
+        }
+      ],
+      "secrets": [
+        {
+          "name": "MONGO_URI",
+          "valueFrom": "ATLAS_URI_1_SECRET_ARN"
+        }
+      ],
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "/ecs/bookcatalog",
+          "awslogs-region": "REGION",
+          "awslogs-stream-prefix": "bookcatalog-seed"
+        }
+      }
+    }
+  ]
+}

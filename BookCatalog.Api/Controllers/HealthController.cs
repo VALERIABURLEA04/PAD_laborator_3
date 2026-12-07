@@ -12,6 +12,7 @@ namespace BookCatalog.Api.Controllers;
 public sealed class HealthController(
     IMongoClient mongo,
     IDistributedCache cache,
+    IConfiguration configuration,
     BookSyncOptions syncOptions) : ControllerBase
 {
     [HttpGet]
@@ -19,9 +20,13 @@ public sealed class HealthController(
     {
         try
         {
+            using var mongoTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            using var redisTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            mongoTimeout.CancelAfter(TimeSpan.FromMilliseconds(configuration.GetValue("Health:MongoTimeoutMilliseconds", 5000)));
+            redisTimeout.CancelAfter(TimeSpan.FromMilliseconds(configuration.GetValue("Health:RedisTimeoutMilliseconds", 3000)));
             var mongoPing = mongo.GetDatabase("admin").RunCommandAsync<BsonDocument>(
-                new BsonDocument("ping", 1), cancellationToken: cancellationToken);
-            var redisPing = cache.GetAsync("health:probe", cancellationToken);
+                new BsonDocument("ping", 1), cancellationToken: mongoTimeout.Token);
+            var redisPing = cache.GetAsync("health:probe", redisTimeout.Token);
             await Task.WhenAll(mongoPing, redisPing);
 
             var instance = syncOptions.InstanceId;

@@ -6,6 +6,7 @@ public sealed class GatewayOptions
     public string ServiceName { get; set; } = "bookcatalog-api";
     public int DiscoveryPollSeconds { get; set; } = 2;
     public int HealthCheckSeconds { get; set; } = 3;
+    public int HealthCheckTimeoutSeconds { get; set; } = 3;
     public int UpstreamTimeoutSeconds { get; set; } = 10;
     public int MaxAttempts { get; set; } = 3;
     public int CircuitFailureThreshold { get; set; } = 3;
@@ -16,6 +17,7 @@ public sealed class GatewayOptions
     public int SyncPropagationSeconds { get; set; } = 3;
     public string BalancingMode { get; set; } = "RoundRobin";
     public string Orchestrator { get; set; } = "docker";
+    public string? AdminToken { get; set; }
     public string DockerSocket { get; set; } = "/var/run/docker.sock";
     public string ComposeProject { get; set; } = "bookcatalog";
     public string[] ProtectedServices { get; set; } = [];
