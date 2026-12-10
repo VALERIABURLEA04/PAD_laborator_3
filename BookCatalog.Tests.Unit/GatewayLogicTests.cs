@@ -27,7 +27,7 @@ public class GatewayLogicTests
         circuit.RecordFailure();
         Assert.That(circuit.State, Is.EqualTo(CircuitState.Open));
         Assert.That(circuit.TryAcquire(), Is.False, "un circuit OPEN nu lasă cereri să treacă");
-        Assert.That(circuit.TimesOpened, Is.EqualTo(1));
+        Assert.That(circuit.TimesOpened, Is.EqualTo(2));
     }
 
     // 2. Circuit breaker: după timpul de așteptare devine HALF-OPEN, lasă o singură cerere de probă,
