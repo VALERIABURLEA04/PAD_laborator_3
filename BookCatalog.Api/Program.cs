@@ -102,3 +102,6 @@ if (app.Environment.IsDevelopment())
 app.MapControllers();
 
 app.Run();
+
+// Vizibil pentru testele de integrare (WebApplicationFactory<Program>).
+public partial class Program;

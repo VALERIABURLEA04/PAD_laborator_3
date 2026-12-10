@@ -13,6 +13,9 @@ function toast(message, isError = false) {
     toast.timer = setTimeout(() => element.className = "toast", 3000);
 }
 
+// Gol când dashboard-ul e servit chiar de gateway; pe GitHub Pages config.js conține adresa publică a gateway-ului.
+const GATEWAY_URL = (window.BOOKCATALOG_GATEWAY_URL || "").replace(/\/$/, "");
+
 async function api(path, options = {}) {
     const headers = { "Content-Type": "application/json", ...(options.headers || {}) };
     if (options.method && !["GET", "HEAD"].includes(options.method.toUpperCase())) {
@@ -23,7 +26,7 @@ async function api(path, options = {}) {
         }
         if (token) headers["X-Admin-Token"] = token;
     }
-    const response = await fetch(path, {
+    const response = await fetch(GATEWAY_URL + path, {
         ...options,
         headers
     });
@@ -278,7 +281,7 @@ $("try-form").addEventListener("submit", async (event) => {
 
     const started = performance.now();
     try {
-        const response = await fetch($("try-path").value, options);
+        const response = await fetch(GATEWAY_URL + $("try-path").value, options);
         const text = await response.text();
         const header = (name) => response.headers.get(name);
         const chips = [

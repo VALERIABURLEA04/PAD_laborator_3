@@ -45,6 +45,17 @@ builder.Services.AddSingleton<LoadTester>();
 builder.Services.AddHostedService<DiscoveryPoller>();
 builder.Services.AddHostedService<HealthChecker>();
 
+// CORS: dashboard-ul publicat pe GitHub Pages rulează pe alt domeniu și apelează gateway-ul din cloud.
+// Originile permise vin din Gateway__CorsOrigins (de exemplu https://valeriaburlea04.github.io).
+var corsOrigins = (builder.Configuration["Gateway:CorsOrigins"] ?? string.Empty)
+    .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+builder.Services.AddCors(cors => cors.AddDefaultPolicy(policy => policy
+    .WithOrigins(corsOrigins)
+    .AllowAnyMethod()
+    .AllowAnyHeader()
+    .WithExposedHeaders("X-Api-Instance", "X-Database", "X-Cache", "X-Cache-TTL", "X-Priority",
+        "X-Balancing", "X-Gateway-Backend", "X-Gateway-Attempts")));
+
 builder.Services.ConfigureHttpJsonOptions(json =>
     json.SerializerOptions.Converters.Add(new JsonStringEnumConverter(System.Text.Json.JsonNamingPolicy.CamelCase)));
 
@@ -53,6 +64,20 @@ var app = builder.Build();
 app.UseDefaultFiles(new DefaultFilesOptions { RequestPath = "/dashboard" });
 app.UseStaticFiles(new StaticFileOptions { RequestPath = "/dashboard" });
 app.UseRouting();
+app.UseCors();
+
+// /api/fault schimbă starea unei instanțe (eroarea simulată). Din exterior se poate folosi doar prin
+// PUT /gateway/backends/{id}/fault, care cere X-Admin-Token; direct prin proxy este blocat.
+app.Use(async (context, next) =>
+{
+    if (context.Request.Path.StartsWithSegments("/api/fault"))
+    {
+        context.Response.StatusCode = StatusCodes.Status404NotFound;
+        return;
+    }
+    await next();
+});
+
 app.Use(async (context, next) =>
 {
     if (!string.IsNullOrEmpty(options.AdminToken) &&

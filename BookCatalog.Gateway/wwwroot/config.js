@@ -1,0 +1,1 @@
+window.BOOKCATALOG_GATEWAY_URL = "";

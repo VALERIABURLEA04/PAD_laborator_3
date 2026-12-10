@@ -1,0 +1,210 @@
+# CI/CD BookCatalog
+#
+# La fiecare push:
+#   1. test          - 5 teste unitare + 5 teste de integrare pe un MongoDB real (container de serviciu).
+#   2. build-images  - doar dacă testele trec: imaginile api / gateway / discovery ajung în Amazon ECR.
+#   3. deploy-ecs    - task definition nou pentru fiecare serviciu ECS + update-service + așteptare.
+#   4. deploy-pages  - dashboard-ul static pe GitHub Pages.
+#
+# Pașii 2-4 rulează doar pe ramura de deploy, aws-ecs-atlas (condițiile `if:` de mai jos). Pe alte ramuri și la pull request
+# rulează numai testele, ca o ramură de lucru să nu modifice ce rulează în cloud.
+# Dacă un test pică, job-ul "test" devine roșu, iar restul apar ca "skipped": nu se face deploy.
+
+name: CI-CD
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+env:
+  AWS_REGION: eu-north-1
+  ECS_CLUSTER: bookcatalog-cluster
+  DOTNET_VERSION: 10.0.x
+
+concurrency:
+  group: ci-cd-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Teste (unit + integration cu MongoDB)
+    runs-on: ubuntu-latest
+    services:
+      mongo:
+        image: mongo:8.0
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.adminCommand({ping:1}).ok'"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Restore
+        run: |
+          dotnet restore BookCatalog.Tests.Unit/BookCatalog.Tests.Unit.csproj
+          dotnet restore BookCatalog.Tests.Integration/BookCatalog.Tests.Integration.csproj
+
+      - name: Teste unitare
+        run: >
+          dotnet test BookCatalog.Tests.Unit/BookCatalog.Tests.Unit.csproj --no-restore
+          --logger "console;verbosity=normal" --logger "trx;LogFileName=unit.trx"
+          --results-directory test-results
+
+      - name: Teste de integrare (MongoDB)
+        env:
+          MONGO_TEST_URI: mongodb://localhost:27017
+        run: >
+          dotnet test BookCatalog.Tests.Integration/BookCatalog.Tests.Integration.csproj --no-restore
+          --logger "console;verbosity=normal" --logger "trx;LogFileName=integration.trx"
+          --results-directory test-results
+
+      - name: Rezultatele testelor
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: test-results
+
+  build-images:
+    name: Imagini Docker în ECR
+    needs: test
+    if: github.event_name == 'push' && github.ref_name == 'aws-ecs-atlas'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      matrix:
+        include:
+          - repository: bookcatalog-api
+            dockerfile: BookCatalog.Api/Dockerfile
+          - repository: bookcatalog-gateway
+            dockerfile: BookCatalog.Gateway/Dockerfile
+          - repository: bookcatalog-discovery
+            dockerfile: BookCatalog.Discovery/Dockerfile
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build și push ${{ matrix.repository }}
+        env:
+          IMAGE: ${{ steps.ecr.outputs.registry }}/${{ matrix.repository }}:${{ github.sha }}
+        run: |
+          docker build -f "${{ matrix.dockerfile }}" -t "$IMAGE" .
+          docker push "$IMAGE"
+
+  deploy-ecs:
+    name: Deploy în AWS ECS
+    needs: build-images
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    environment:
+      name: aws
+      url: ${{ vars.GATEWAY_PUBLIC_URL }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      # Pornește de la task definition-ul care rulează acum (cu secretele și variabilele lui),
+      # schimbă doar imaginea și înregistrează o revizie nouă.
+      - name: Task definitions noi + update-service
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+          TAG: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          # serviciu | familie task definition | container | repository ECR
+          deploy() {
+            local service=$1 family=$2 container=$3 repository=$4
+            local image="$REGISTRY/$repository:$TAG"
+            aws ecs describe-task-definition --task-definition "$family" --query taskDefinition > current.json
+            jq --arg c "$container" --arg img "$image" '
+              .containerDefinitions |= map(if .name == $c then .image = $img else . end)
+              | del(.taskDefinitionArn, .revision, .status, .requiresAttributes,
+                    .compatibilities, .registeredAt, .registeredBy)' current.json > next.json
+            local arn
+            arn=$(aws ecs register-task-definition --cli-input-json file://next.json \
+                    --query taskDefinition.taskDefinitionArn --output text)
+            aws ecs update-service --cluster "$ECS_CLUSTER" --service "$service" \
+              --task-definition "$arn" --query 'service.[serviceName,taskDefinition,desiredCount]' --output text
+          }
+          deploy discovery bookcatalog-discovery discovery bookcatalog-discovery
+          deploy api1      bookcatalog-api1      api       bookcatalog-api
+          deploy api2      bookcatalog-api2      api       bookcatalog-api
+          deploy api3      bookcatalog-api3      api       bookcatalog-api
+          deploy sync      bookcatalog-sync      sync      bookcatalog-api
+          deploy gateway   bookcatalog-gateway   gateway   bookcatalog-gateway
+
+      - name: Așteaptă stabilizarea serviciilor
+        run: |
+          aws ecs wait services-stable --cluster "$ECS_CLUSTER" \
+            --services discovery api1 api2 api3 sync gateway
+
+      - name: Verificare după deploy
+        if: vars.GATEWAY_PUBLIC_URL != ''
+        run: |
+          for i in $(seq 1 20); do
+            if curl -fsS "${{ vars.GATEWAY_PUBLIC_URL }}/gateway/ready"; then echo; exit 0; fi
+            sleep 6
+          done
+          echo "Gateway-ul nu a devenit ready după deploy." >&2
+          exit 1
+
+  deploy-pages:
+    name: Dashboard pe GitHub Pages
+    needs: test
+    if: github.event_name == 'push' && github.ref_name == 'aws-ecs-atlas'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pregătește site-ul
+        env:
+          GATEWAY_URL: ${{ vars.GATEWAY_PUBLIC_URL }}
+        run: |
+          mkdir -p site
+          cp -r BookCatalog.Gateway/wwwroot/. site/
+          # Pe Pages dashboard-ul nu e servit de gateway, deci primește adresa publică (HTTPS) a gateway-ului.
+          printf 'window.BOOKCATALOG_GATEWAY_URL = "%s";\n' "${GATEWAY_URL%/}" > site/config.js
+          touch site/.nojekyll
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - id: deployment
+        uses: actions/deploy-pages@v4
