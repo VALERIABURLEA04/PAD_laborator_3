@@ -7,10 +7,12 @@ namespace BookCatalog.McpServer;
 public sealed class BookCatalogClient : IDisposable
 {
     private readonly HttpClient _http;
+    private readonly string? _adminToken;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
-    public BookCatalogClient(Uri gateway)
+    public BookCatalogClient(Uri gateway, string? adminToken = null)
     {
+        _adminToken = string.IsNullOrWhiteSpace(adminToken) ? null : adminToken;
         _http = new HttpClient
         {
             BaseAddress = gateway,
@@ -46,12 +48,17 @@ public sealed class BookCatalogClient : IDisposable
             NoCache = true
         };
         if (body is not null) request.Content = JsonContent.Create(body, options: JsonOptions);
+        // Acțiunile administrative ale gateway-ului (/gateway/* care schimbă starea) cer X-Admin-Token.
+        if (_adminToken is not null && method != HttpMethod.Get &&
+            path.StartsWith("gateway/", StringComparison.OrdinalIgnoreCase))
+            request.Headers.Add("X-Admin-Token", _adminToken);
 
         using var response = await _http.SendAsync(request, cancellationToken);
         var content = await response.Content.ReadAsStringAsync(cancellationToken);
         if (!response.IsSuccessStatusCode)
             throw new McpException(
-                $"BookCatalog Gateway returned HTTP {(int)response.StatusCode} ({response.ReasonPhrase}).");
+                $"BookCatalog Gateway returned HTTP {(int)response.StatusCode} ({response.ReasonPhrase}) for {method} /{path}: " +
+                (content.Length > 500 ? content[..500] : content));
 
         return string.IsNullOrWhiteSpace(content) ? "{\"ok\":true}" : content;
     }

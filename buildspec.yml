@@ -1,0 +1,83 @@
+# AWS CodeBuild: CI + CD pentru BookCatalog în AWS ECS.
+#
+# Proiectul CodeBuild pornește la fiecare push pe ramura aws-ecs-atlas (webhook GitHub).
+# Totul rulează în faza "build", în ordine. CodeBuild se oprește la prima comandă care eșuează:
+#   1. teste unitare + teste de integrare pe un MongoDB real (container temporar)
+#   2. imaginile api / gateway / discovery -> Amazon ECR (tag = SHA-ul commitului)
+#   3. task definition nou pentru fiecare serviciu ECS + update-service + așteptare
+# Dacă un test pică, pașii 2 și 3 nu se mai execută, deci nu se face deploy.
+#
+# Cerințe pentru proiectul CodeBuild: imagine aws/codebuild/standard (Ubuntu), "Privileged" activat
+# (pentru Docker), rolul de serviciu cu drepturi pe ECR (bookcatalog-*) și ECS, plus iam:PassRole
+# pe ecsTaskExecutionRole.
+
+version: 0.2
+
+env:
+  variables:
+    ECS_CLUSTER: bookcatalog-cluster
+    MONGO_IMAGE: public.ecr.aws/docker/library/mongo:8.0
+    DOTNET_SDK_IMAGE: mcr.microsoft.com/dotnet/sdk:10.0
+
+phases:
+  build:
+    commands:
+      - set -e
+      - export TAG="${CODEBUILD_RESOLVED_SOURCE_VERSION}"
+      - export ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)"
+      - export REGISTRY="${ACCOUNT_ID}.dkr.ecr.${AWS_DEFAULT_REGION}.amazonaws.com"
+      - echo "Commit ${TAG} -> ${REGISTRY}"
+
+      # ---------- 1. CI: teste (unit + integration cu MongoDB) ----------
+      - docker network create ci-tests
+      - docker run -d --name mongo-test --network ci-tests "$MONGO_IMAGE"
+      - |
+        for i in $(seq 1 30); do
+          if docker exec mongo-test mongosh --quiet --eval 'db.adminCommand({ping:1}).ok' >/dev/null 2>&1; then
+            echo "MongoDB de test e pornit"; break
+          fi
+          if [ "$i" = 30 ]; then echo "MongoDB de test nu a pornit" >&2; exit 1; fi
+          sleep 2
+        done
+      - >
+        docker run --rm --network ci-tests -v "$PWD:/src" -w /src
+        -e MONGO_TEST_URI=mongodb://mongo-test:27017 "$DOTNET_SDK_IMAGE"
+        sh -c "dotnet test BookCatalog.Tests.Unit --logger 'console;verbosity=normal'
+        && dotnet test BookCatalog.Tests.Integration --logger 'console;verbosity=normal'"
+      - docker rm -f mongo-test
+      - echo "Toate testele au trecut. Continui cu build și deploy."
+
+      # ---------- 2. Imaginile Docker în ECR ----------
+      - aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY"
+      - docker build -f BookCatalog.Api/Dockerfile -t "$REGISTRY/bookcatalog-api:$TAG" .
+      - docker build -f BookCatalog.Gateway/Dockerfile -t "$REGISTRY/bookcatalog-gateway:$TAG" .
+      - docker build -f BookCatalog.Discovery/Dockerfile -t "$REGISTRY/bookcatalog-discovery:$TAG" .
+      - docker push "$REGISTRY/bookcatalog-api:$TAG"
+      - docker push "$REGISTRY/bookcatalog-gateway:$TAG"
+      - docker push "$REGISTRY/bookcatalog-discovery:$TAG"
+
+      # ---------- 3. CD: deploy în ECS ----------
+      # Pornește de la task definition-ul care rulează acum (cu secretele și variabilele lui),
+      # schimbă doar imaginea și înregistrează o revizie nouă.
+      - |
+        deploy() {
+          service=$1; family=$2; container=$3; repository=$4
+          image="$REGISTRY/$repository:$TAG"
+          aws ecs describe-task-definition --task-definition "$family" --query taskDefinition > current.json
+          jq --arg c "$container" --arg img "$image" '
+            .containerDefinitions |= map(if .name == $c then .image = $img else . end)
+            | del(.taskDefinitionArn, .revision, .status, .requiresAttributes,
+                  .compatibilities, .registeredAt, .registeredBy)' current.json > next.json
+          arn=$(aws ecs register-task-definition --cli-input-json file://next.json \
+                  --query taskDefinition.taskDefinitionArn --output text)
+          aws ecs update-service --cluster "$ECS_CLUSTER" --service "$service" --task-definition "$arn" \
+            --query 'service.[serviceName,taskDefinition,desiredCount]' --output text
+        }
+        deploy discovery bookcatalog-discovery discovery bookcatalog-discovery
+        deploy api1      bookcatalog-api1      api       bookcatalog-api
+        deploy api2      bookcatalog-api2      api       bookcatalog-api
+        deploy api3      bookcatalog-api3      api       bookcatalog-api
+        deploy sync      bookcatalog-sync      sync      bookcatalog-api
+        deploy gateway   bookcatalog-gateway   gateway   bookcatalog-gateway
+      - aws ecs wait services-stable --cluster "$ECS_CLUSTER" --services discovery api1 api2 api3 sync gateway
+      - echo "Deploy terminat pentru commitul ${TAG}"

@@ -1,14 +1,14 @@
-# CI/CD BookCatalog
+# CI/CD BookCatalog: partea din GitHub Actions
 #
-# La fiecare push:
-#   1. test          - 5 teste unitare + 5 teste de integrare pe un MongoDB real (container de serviciu).
-#   2. build-images  - doar dacă testele trec: imaginile api / gateway / discovery ajung în Amazon ECR.
-#   3. deploy-ecs    - task definition nou pentru fiecare serviciu ECS + update-service + așteptare.
-#   4. deploy-pages  - dashboard-ul static pe GitHub Pages.
+# La fiecare push (pe orice ramură) și la pull request:
+#   1. test         - 5 teste unitare + 5 teste de integrare pe un MongoDB real (container de serviciu)
+#                     + compilarea serverului MCP.
+#   2. deploy-pages - doar pe aws-ecs-atlas și doar dacă testele trec: dashboard-ul pe GitHub Pages.
 #
-# Pașii 2-4 rulează doar pe ramura de deploy, aws-ecs-atlas (condițiile `if:` de mai jos). Pe alte ramuri și la pull request
-# rulează numai testele, ca o ramură de lucru să nu modifice ce rulează în cloud.
-# Dacă un test pică, job-ul "test" devine roșu, iar restul apar ca "skipped": nu se face deploy.
+# Deploy-ul în cloud (AWS ECS) îl face AWS CodeBuild, după buildspec.yml din rădăcina repo-ului:
+# aceleași teste, apoi imaginile în ECR și actualizarea serviciilor ECS.
+# Dacă un test pică, job-ul "test" devine roșu, "deploy-pages" apare ca "skipped",
+# iar build-ul CodeBuild eșuează înainte de deploy.
 
 name: CI-CD
 
@@ -18,8 +18,6 @@ on:
   workflow_dispatch:
 
 env:
-  AWS_REGION: eu-north-1
-  ECS_CLUSTER: bookcatalog-cluster
   DOTNET_VERSION: 10.0.x
 
 concurrency:
@@ -54,6 +52,10 @@ jobs:
         run: |
           dotnet restore BookCatalog.Tests.Unit/BookCatalog.Tests.Unit.csproj
           dotnet restore BookCatalog.Tests.Integration/BookCatalog.Tests.Integration.csproj
+          dotnet restore BookCatalog.McpServer/BookCatalog.McpServer.csproj
+
+      - name: Build server MCP
+        run: dotnet build BookCatalog.McpServer/BookCatalog.McpServer.csproj --no-restore
 
       - name: Teste unitare
         run: >
@@ -75,105 +77,6 @@ jobs:
         with:
           name: test-results
           path: test-results
-
-  build-images:
-    name: Imagini Docker în ECR
-    needs: test
-    if: github.event_name == 'push' && github.ref_name == 'aws-ecs-atlas'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write
-    strategy:
-      matrix:
-        include:
-          - repository: bookcatalog-api
-            dockerfile: BookCatalog.Api/Dockerfile
-          - repository: bookcatalog-gateway
-            dockerfile: BookCatalog.Gateway/Dockerfile
-          - repository: bookcatalog-discovery
-            dockerfile: BookCatalog.Discovery/Dockerfile
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
-          aws-region: ${{ env.AWS_REGION }}
-
-      - id: ecr
-        uses: aws-actions/amazon-ecr-login@v2
-
-      - name: Build și push ${{ matrix.repository }}
-        env:
-          IMAGE: ${{ steps.ecr.outputs.registry }}/${{ matrix.repository }}:${{ github.sha }}
-        run: |
-          docker build -f "${{ matrix.dockerfile }}" -t "$IMAGE" .
-          docker push "$IMAGE"
-
-  deploy-ecs:
-    name: Deploy în AWS ECS
-    needs: build-images
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write
-    environment:
-      name: aws
-      url: ${{ vars.GATEWAY_PUBLIC_URL }}
-    steps:
-      - uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
-          aws-region: ${{ env.AWS_REGION }}
-
-      - id: ecr
-        uses: aws-actions/amazon-ecr-login@v2
-
-      # Pornește de la task definition-ul care rulează acum (cu secretele și variabilele lui),
-      # schimbă doar imaginea și înregistrează o revizie nouă.
-      - name: Task definitions noi + update-service
-        env:
-          REGISTRY: ${{ steps.ecr.outputs.registry }}
-          TAG: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          # serviciu | familie task definition | container | repository ECR
-          deploy() {
-            local service=$1 family=$2 container=$3 repository=$4
-            local image="$REGISTRY/$repository:$TAG"
-            aws ecs describe-task-definition --task-definition "$family" --query taskDefinition > current.json
-            jq --arg c "$container" --arg img "$image" '
-              .containerDefinitions |= map(if .name == $c then .image = $img else . end)
-              | del(.taskDefinitionArn, .revision, .status, .requiresAttributes,
-                    .compatibilities, .registeredAt, .registeredBy)' current.json > next.json
-            local arn
-            arn=$(aws ecs register-task-definition --cli-input-json file://next.json \
-                    --query taskDefinition.taskDefinitionArn --output text)
-            aws ecs update-service --cluster "$ECS_CLUSTER" --service "$service" \
-              --task-definition "$arn" --query 'service.[serviceName,taskDefinition,desiredCount]' --output text
-          }
-          deploy discovery bookcatalog-discovery discovery bookcatalog-discovery
-          deploy api1      bookcatalog-api1      api       bookcatalog-api
-          deploy api2      bookcatalog-api2      api       bookcatalog-api
-          deploy api3      bookcatalog-api3      api       bookcatalog-api
-          deploy sync      bookcatalog-sync      sync      bookcatalog-api
-          deploy gateway   bookcatalog-gateway   gateway   bookcatalog-gateway
-
-      - name: Așteaptă stabilizarea serviciilor
-        run: |
-          aws ecs wait services-stable --cluster "$ECS_CLUSTER" \
-            --services discovery api1 api2 api3 sync gateway
-
-      - name: Verificare după deploy
-        if: vars.GATEWAY_PUBLIC_URL != ''
-        run: |
-          for i in $(seq 1 20); do
-            if curl -fsS "${{ vars.GATEWAY_PUBLIC_URL }}/gateway/ready"; then echo; exit 0; fi
-            sleep 6
-          done
-          echo "Gateway-ul nu a devenit ready după deploy." >&2
-          exit 1
 
   deploy-pages:
     name: Dashboard pe GitHub Pages

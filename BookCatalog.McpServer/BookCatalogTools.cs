@@ -45,15 +45,35 @@ public static class BookCatalogTools
         return JsonSerializer.Serialize(new { author, total = matches.Count, books = matches });
     }
 
-    [McpServerTool(Name = "cauta_carti_dupa_2020"),
-     Description("Găsește în BookCatalog prin Gateway-ul AWS cărțile publicate după anul 2020 (2021 și mai târziu) și întoarce numărul lor total.")]
-    public static async Task<string> CautaCartiDupa2020(
+    [McpServerTool(Name = "cauta_carti_dupa_an"),
+     Description("Găsește cărțile din BookCatalog publicate într-un interval de ani (inclusiv capetele). Folosește pentru întrebări ca „cărți apărute după 2020” (deLa = 2021) sau „cărți din secolul XIX” (deLa = 1801, panaLa = 1900).")]
+    public static async Task<string> CautaCartiDupaAn(
         BookCatalogClient client,
+        [Description("Primul an inclus. Lipsă = fără limită inferioară.")] int? deLa = null,
+        [Description("Ultimul an inclus. Lipsă = fără limită superioară.")] int? panaLa = null,
         CancellationToken cancellationToken = default)
     {
         var books = await client.GetBooksAsync(cancellationToken);
-        var matches = books.Where(book => book.PublishedYear > 2020).ToList();
-        return JsonSerializer.Serialize(new { afterYear = 2020, total = matches.Count, books = matches });
+        var matches = books.Where(book =>
+            (deLa is null || book.PublishedYear >= deLa) &&
+            (panaLa is null || book.PublishedYear <= panaLa)).OrderBy(book => book.PublishedYear).ToList();
+        return JsonSerializer.Serialize(new { deLa, panaLa, total = matches.Count, books = matches });
+    }
+
+    [McpServerTool(Name = "cauta_carti_dupa_titlu"),
+     Description("Găsește cărțile din BookCatalog al căror titlu conține textul dat, fără diferență între litere mari și mici. Folosește când utilizatorul caută o carte după nume, dar nu știe ID-ul.")]
+    public static async Task<string> CautaCartiDupaTitlu(
+        BookCatalogClient client,
+        [Description("Titlul sau o parte din titlu.")] string titlu,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(titlu))
+            throw new ArgumentException("Title must not be empty.", nameof(titlu));
+
+        var books = await client.GetBooksAsync(cancellationToken);
+        var matches = books.Where(book =>
+            book.Title.Contains(titlu.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
+        return JsonSerializer.Serialize(new { titlu, total = matches.Count, books = matches });
     }
     [McpServerTool(Name = "detalii_carte"),
      Description("Citește o carte din BookCatalog după ID-ul MongoDB, prin GET /api/books/{id}. Folosește când utilizatorul indică un ID exact.")]

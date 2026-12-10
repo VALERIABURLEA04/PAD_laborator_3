@@ -35,4 +35,4 @@ Rulează `seed.task.json` ca task unic după ce Atlas este accesibil. Scriptul p
 
 Verifică prin ALB: `/gateway/ready`, `GET /api/books`, POST/GET/PUT/DELETE `/api/books`, apoi GET repetat pentru `X-Cache: MISS` și `HIT`. Pentru round robin, trimite GET-uri cu `Cache-Control: no-cache` și urmărește `X-Api-Instance`. Pentru acces direct la API-uri, folosește un client din VPC și adresele private `http://api1.bookcatalog.internal:8080` etc. DNS-ul privat nu este accesibil direct de pe laptop.
 
-Șabloanele necesită resursele AWS și Atlas de mai sus. Build-ul .NET și rularea integrată nu au putut fi verificate pe calculatorul folosit la pregătirea patch-ului deoarece `dotnet` și Docker nu sunt instalate.
+Șabloanele necesită resursele AWS și Atlas de mai sus. După configurarea inițială, actualizările se fac automat prin proiectul AWS CodeBuild, după `buildspec.yml` din rădăcina repository-ului: la fiecare push pe `aws-ecs-atlas` rulează testele, iar doar dacă trec se construiesc imaginile și se actualizează serviciile ECS. GitHub Actions (`.github/workflows/ci-cd.yml`) rulează aceleași teste și publică dashboard-ul pe GitHub Pages.

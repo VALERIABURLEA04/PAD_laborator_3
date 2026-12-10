@@ -15,7 +15,8 @@ if (!Uri.TryCreate(configuredGateway, UriKind.Absolute, out var gateway) ||
 
 var builder = Host.CreateApplicationBuilder(args);
 builder.Logging.AddConsole(options => options.LogToStandardErrorThreshold = LogLevel.Trace);
-builder.Services.AddSingleton(new BookCatalogClient(gateway));
+builder.Services.AddSingleton(new BookCatalogClient(
+    gateway, Environment.GetEnvironmentVariable("BOOKCATALOG_ADMIN_TOKEN")));
 builder.Services.AddMcpServer()
     .WithStdioServerTransport()
     .WithToolsFromAssembly();

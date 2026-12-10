@@ -14,6 +14,17 @@ public sealed class BookSyncWorker(
     private readonly Dictionary<string, IMongoClient> _clients = new(StringComparer.Ordinal);
     private HashSet<string> _lastTargets = new(StringComparer.Ordinal);
 
+    // Incremental synchronization: for every database we remember the highest SyncVersion already
+    // processed (the watermark) and on each pass read only the books changed after it, instead of
+    // every book from every database each second. A full comparison still runs periodically.
+    private readonly Dictionary<string, long> _watermarks = new(StringComparer.Ordinal);
+    private DateTimeOffset _lastFullPass = DateTimeOffset.MinValue;
+    private readonly HashSet<string> _indexedDatabases = new(StringComparer.Ordinal);
+
+    // SyncVersion is DateTime ticks; re-reading the last few seconds covers writes that committed
+    // slightly out of order between API instances.
+    private static readonly long SafetyWindowTicks = TimeSpan.FromSeconds(5).Ticks;
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var configuredTargets = configuration.GetSection("Sync:Targets").Get<List<SyncTarget>>() ?? [];
@@ -31,7 +42,20 @@ public sealed class BookSyncWorker(
                     ? ConfiguredDatabases(configuredTargets)
                     : await DiscoverDatabasesAsync(http, discoveryUrl!, serviceName, stoppingToken);
                 if (targets.Count > 1)
-                    await ReconcileAsync(targets, stoppingToken);
+                {
+                    var fullEvery = TimeSpan.FromSeconds(Math.Max(10, configuration.GetValue("Sync:FullPassSeconds", 300)));
+                    var full = DateTimeOffset.UtcNow - _lastFullPass >= fullEvery ||
+                               targets.Any(t => !_watermarks.ContainsKey(NameOf(t)));
+                    if (full)
+                    {
+                        await ReconcileAsync(targets, stoppingToken);
+                        _lastFullPass = DateTimeOffset.UtcNow;
+                    }
+                    else
+                    {
+                        await ReconcileChangesAsync(targets, stoppingToken);
+                    }
+                }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -112,7 +136,73 @@ public sealed class BookSyncWorker(
         if (available.Length < 2) return;
         var collections = available.Select(r => r.Collection).ToArray();
         var snapshots = available.Select(r => r.Books!).ToArray();
+        await ApplyLatestAsync(collections, snapshots, cancellationToken);
 
+        foreach (var (collection, books) in collections.Zip(snapshots))
+            _watermarks[NameOf(collection)] = books.Count == 0 ? 0 : books.Max(book => book.SyncVersion);
+    }
+
+    // Reads only the books whose SyncVersion is above each database's watermark, then compares
+    // just those books across all databases. Typically a handful of documents instead of all of them.
+    private async Task ReconcileChangesAsync(
+        List<IMongoCollection<Book>> targets,
+        CancellationToken cancellationToken)
+    {
+        foreach (var collection in targets) await EnsureIndexAsync(collection, cancellationToken);
+
+        var changes = await Task.WhenAll(targets.Select(collection =>
+        {
+            var since = Math.Max(0, _watermarks.GetValueOrDefault(NameOf(collection)) - SafetyWindowTicks);
+            return ReadAsync(collection, Builders<Book>.Filter.Gt(book => book.SyncVersion, since), cancellationToken);
+        }));
+        var changed = changes.Where(r => r.Books is not null).ToArray();
+        // A database that did not answer misses this round; a full pass next time brings it up to date.
+        if (changed.Length < targets.Count) _lastFullPass = DateTimeOffset.MinValue;
+        var ids = changed.SelectMany(r => r.Books!).Select(book => book.Id).Distinct(StringComparer.Ordinal).ToList();
+        if (ids.Count == 0) return;
+
+        var reads = await Task.WhenAll(targets.Select(collection =>
+            ReadAsync(collection, Builders<Book>.Filter.In(book => book.Id, ids), cancellationToken)));
+        var available = reads.Where(r => r.Books is not null).ToArray();
+        if (available.Length < targets.Count) _lastFullPass = DateTimeOffset.MinValue;
+        if (available.Length < 2) return;
+
+        await ApplyLatestAsync(
+            available.Select(r => r.Collection).ToArray(),
+            available.Select(r => r.Books!).ToArray(),
+            cancellationToken);
+
+        foreach (var (collection, books) in changed)
+        {
+            if (books!.Count == 0) continue;
+            var name = NameOf(collection);
+            _watermarks[name] = Math.Max(_watermarks.GetValueOrDefault(name), books.Max(book => book.SyncVersion));
+        }
+    }
+
+    private async Task EnsureIndexAsync(IMongoCollection<Book> collection, CancellationToken cancellationToken)
+    {
+        if (!_indexedDatabases.Add(NameOf(collection))) return;
+        try
+        {
+            await collection.Indexes.CreateOneAsync(new CreateIndexModel<Book>(
+                Builders<Book>.IndexKeys.Ascending(book => book.SyncVersion)), cancellationToken: cancellationToken);
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            _indexedDatabases.Remove(NameOf(collection));
+            logger.LogDebug("Could not create the SyncVersion index on {Database}: {Message}", NameOf(collection), exception.Message);
+        }
+    }
+
+    private static string NameOf(IMongoCollection<Book> collection) =>
+        collection.CollectionNamespace.DatabaseNamespace.DatabaseName;
+
+    private async Task ApplyLatestAsync(
+        IMongoCollection<Book>[] collections,
+        List<Book>[] snapshots,
+        CancellationToken cancellationToken)
+    {
         var latest = new Dictionary<string, Book>(StringComparer.Ordinal);
         foreach (var books in snapshots)
         {
@@ -177,14 +267,18 @@ public sealed class BookSyncWorker(
         }
     }
 
+    private Task<(IMongoCollection<Book> Collection, List<Book>? Books)> ReadAsync(
+        IMongoCollection<Book> collection, CancellationToken cancellationToken) =>
+        ReadAsync(collection, FilterDefinition<Book>.Empty, cancellationToken);
+
     private async Task<(IMongoCollection<Book> Collection, List<Book>? Books)> ReadAsync(
-        IMongoCollection<Book> collection, CancellationToken cancellationToken)
+        IMongoCollection<Book> collection, FilterDefinition<Book> filter, CancellationToken cancellationToken)
     {
         try
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(Math.Max(3, configuration.GetValue("Sync:ReadTimeoutSeconds", 3))));
-            return (collection, await collection.Find(FilterDefinition<Book>.Empty).ToListAsync(timeout.Token));
+            return (collection, await collection.Find(filter).ToListAsync(timeout.Token));
         }
         catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
         {
