@@ -33,6 +33,7 @@ body {
 }
 
 .topbar h1 { margin: 0; font-size: 1.45rem; color: var(--accent); }
+.deploy-badge { margin-left: .5rem; padding: .15rem .55rem; border-radius: 999px; font-size: .75rem; font-weight: 600; vertical-align: middle; color: #0b1020; background: #4ade80; }
 .topbar-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 
 .live { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-variant-numeric: tabular-nums; }
