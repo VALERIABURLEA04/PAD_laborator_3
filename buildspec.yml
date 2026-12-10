@@ -18,6 +18,8 @@ env:
     ECS_CLUSTER: bookcatalog-cluster
     MONGO_IMAGE: public.ecr.aws/docker/library/mongo:8.0
     DOTNET_SDK_IMAGE: mcr.microsoft.com/dotnet/sdk:10.0
+    # Dashboard-ul de pe GitHub Pages apelează gateway-ul din alt domeniu: originea lui trebuie permisă (CORS).
+    GATEWAY_CORS_ORIGINS: https://valeriaburlea04.github.io
 
 phases:
   build:
@@ -64,8 +66,12 @@ phases:
           service=$1; family=$2; container=$3; repository=$4
           image="$REGISTRY/$repository:$TAG"
           aws ecs describe-task-definition --task-definition "$family" --query taskDefinition > current.json
-          jq --arg c "$container" --arg img "$image" '
+          jq --arg c "$container" --arg img "$image" --arg cors "$GATEWAY_CORS_ORIGINS" '
             .containerDefinitions |= map(if .name == $c then .image = $img else . end)
+            | .containerDefinitions |= map(if .name == "gateway" then
+                .environment = ([(.environment // [])[] | select(.name != "Gateway__CorsOrigins")]
+                                + [{name: "Gateway__CorsOrigins", value: $cors}])
+              else . end)
             | del(.taskDefinitionArn, .revision, .status, .requiresAttributes,
                   .compatibilities, .registeredAt, .registeredBy)' current.json > next.json
           arn=$(aws ecs register-task-definition --cli-input-json file://next.json \
