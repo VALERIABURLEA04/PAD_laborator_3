@@ -3,11 +3,11 @@
 # La fiecare push (pe orice ramură) și la pull request:
 #   1. test         - 5 teste unitare + 5 teste de integrare pe un MongoDB real (container de serviciu)
 #                     + compilarea serverului MCP.
-#   2. deploy-pages - doar pe aws-ecs-atlas și doar dacă testele trec: dashboard-ul pe GitHub Pages.
+#   2. build-pages + deploy-pages - doar pe aws-ecs-atlas și doar dacă testele trec: dashboard-ul pe GitHub Pages.
 #
 # Deploy-ul în cloud (AWS ECS) îl face AWS CodeBuild, după buildspec.yml din rădăcina repo-ului:
 # aceleași teste, apoi imaginile în ECR și actualizarea serviciilor ECS.
-# Dacă un test pică, job-ul "test" devine roșu, "deploy-pages" apare ca "skipped",
+# Dacă un test pică, job-ul "test" devine roșu, "build-pages" și "deploy-pages" apar ca "skipped",
 # iar build-ul CodeBuild eșuează înainte de deploy.
 
 name: CI-CD
@@ -78,18 +78,11 @@ jobs:
           name: test-results
           path: test-results
 
-  deploy-pages:
-    name: Dashboard pe GitHub Pages
+  build-pages:
+    name: Pregătește site-ul pentru GitHub Pages
     needs: test
     if: github.event_name == 'push' && github.ref_name == 'aws-ecs-atlas'
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
 
@@ -103,11 +96,23 @@ jobs:
           printf 'window.BOOKCATALOG_GATEWAY_URL = "%s";\n' "${GATEWAY_URL%/}" > site/config.js
           touch site/.nojekyll
 
-      - uses: actions/configure-pages@v5
-
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site
+
+  # Publicarea are job separat, cum recomandă actions/deploy-pages.
+  deploy-pages:
+    name: Dashboard pe GitHub Pages
+    needs: build-pages
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/configure-pages@v5
 
       - id: deployment
         uses: actions/deploy-pages@v4
