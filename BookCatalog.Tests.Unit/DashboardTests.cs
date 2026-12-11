@@ -8,7 +8,7 @@ namespace BookCatalog.Tests.Unit;
 // și pipeline-ul nu face deploy.
 public class DashboardTests
 {
-    private const string ExpectedTitle = "BookCatalog3";
+    private const string ExpectedTitle = "BookCatalog PAD";
 
     private static string ReadDashboard() =>
         File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Dashboard", "index.html"));
