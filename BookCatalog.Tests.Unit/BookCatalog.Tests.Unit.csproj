@@ -24,4 +24,9 @@
       <ProjectReference Include="..\BookCatalog.Gateway\BookCatalog.Gateway.csproj" />
     </ItemGroup>
 
+    <!-- Dashboard-ul gateway-ului, copiat lângă teste pentru DashboardTests -->
+    <ItemGroup>
+      <None Include="..\BookCatalog.Gateway\wwwroot\index.html" Link="Dashboard\index.html" CopyToOutputDirectory="PreserveNewest" />
+    </ItemGroup>
+
 </Project>
